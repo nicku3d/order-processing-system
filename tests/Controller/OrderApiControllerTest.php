@@ -6,10 +6,13 @@ namespace App\Tests\Controller;
 
 use App\Entity\Order;
 use App\Entity\OrderItem;
+use App\Message\OrderMessage;
+use App\MessageHandler\OrderMessageHandler;
 use App\Tests\DatabaseTestTrait;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
 
 final class OrderApiControllerTest extends WebTestCase
 {
@@ -551,6 +554,135 @@ final class OrderApiControllerTest extends WebTestCase
 
         $health = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertSame(['status' => 'ok', 'database' => 'ok'], $health);
+    }
+
+    public function testCreateOrderRejectsOversizedIdempotencyKey(): void
+    {
+        $payload = (string) json_encode([
+            'customerName' => 'Jan Kowalski',
+            'email' => 'jan@example.com',
+            'address' => 'ul. Warszawska 10',
+            'products' => [['id' => 1, 'quantity' => 1, 'unitPrice' => 300]],
+        ]);
+
+        $this->client->request(
+            'POST',
+            '/api/orders',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token', [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_IDEMPOTENCY_KEY' => str_repeat('a', 129),
+            ]),
+            $payload,
+        );
+        $this->assertResponseStatusCodeSame(400);
+
+        $this->client->request(
+            'POST',
+            '/api/orders',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token', [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_IDEMPOTENCY_KEY' => '   ',
+            ]),
+            $payload,
+        );
+        $this->assertResponseStatusCodeSame(201);
+        $first = json_decode((string) $this->client->getResponse()->getContent(), true);
+
+        $this->client->request(
+            'POST',
+            '/api/orders',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token', [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_IDEMPOTENCY_KEY' => '   ',
+            ]),
+            $payload,
+        );
+        $this->assertResponseStatusCodeSame(201);
+        $second = json_decode((string) $this->client->getResponse()->getContent(), true);
+
+        $this->assertNotSame($first['id'], $second['id']);
+
+        /** @var EntityManagerInterface $entityManager */
+        $entityManager = static::getContainer()->get(EntityManagerInterface::class);
+        $this->assertSame(2, $entityManager->getRepository(Order::class)->count([]));
+    }
+
+    public function testCancelNonExistentOrderReturnsNotFound(): void
+    {
+        $this->client->request(
+            'POST',
+            '/api/orders/non-existent-id/cancel',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
+
+        $this->assertResponseStatusCodeSame(404);
+        $response = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame('Order not found', $response['error']);
+    }
+
+    public function testEndToEndOrderCreationAsyncProcessingAndCancelConflict(): void
+    {
+        /** @var InMemoryTransport $amqpTransport */
+        $amqpTransport = static::getContainer()->get('messenger.transport.amqp');
+        $amqpTransport->reset();
+
+        $this->client->request(
+            'POST',
+            '/api/orders',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token', ['CONTENT_TYPE' => 'application/json']),
+            (string) json_encode([
+                'customerName' => 'E2E Customer',
+                'email' => 'e2e@example.com',
+                'address' => 'ul. Długa 12, Kraków',
+                'products' => [['id' => 1, 'quantity' => 2, 'unitPrice' => 500]],
+            ]),
+        );
+
+        $this->assertResponseStatusCodeSame(201);
+        $created = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $orderId = $created['id'];
+
+        $sent = $amqpTransport->getSent();
+        $this->assertCount(1, $sent);
+        $message = $sent[0]->getMessage();
+        $this->assertInstanceOf(OrderMessage::class, $message);
+        $this->assertSame($orderId, $message->getOrderId());
+
+        /** @var OrderMessageHandler $handler */
+        $handler = static::getContainer()->get(OrderMessageHandler::class);
+        $handler($message);
+
+        $this->client->request(
+            'GET',
+            '/api/orders/' . $orderId,
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
+        $this->assertResponseStatusCodeSame(200);
+        $fetched = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame('processed', $fetched['status']);
+
+        $this->client->request(
+            'POST',
+            '/api/orders/' . $orderId . '/cancel',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
+        $this->assertResponseStatusCodeSame(409);
+        $conflict = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertArrayHasKey('error', $conflict);
     }
 
     /**
