@@ -12,6 +12,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  php-tests:
+    name: PHP Tests
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@v4
+      -
+        name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, intl
+      -
+        name: Install dependencies
+        run: composer install --prefer-dist --no-progress --ignore-platform-req=ext-amqp
+      -
+        name: Create test schema
+        run: php bin/console --env=test doctrine:schema:update --force --complete
+      -
+        name: Validate Doctrine schema
+        run: php bin/console --env=test doctrine:schema:validate
+      -
+        name: Run PHPUnit
+        run: vendor/bin/phpunit
+
   tests:
     name: Tests
     runs-on: ubuntu-latest
@@ -39,31 +65,21 @@ jobs:
         name: Start services
         run: docker compose up --wait --no-build
       -
-        name: Check HTTP reachability
-        run: curl -v --fail-with-body http://localhost
+        name: Check HTTP to HTTPS health redirect
+        run: curl -vkL --fail-with-body http://localhost/health
       -
-        name: Check HTTPS reachability
-        if: false # Remove this line when the homepage will be configured, or change the path to check
-        run: curl -vk --fail-with-body https://localhost
+        name: Check Health reachability
+        run: curl -vk --fail-with-body https://localhost/health
       -
-        name: Check Mercure reachability
-        run: curl -vkI --fail-with-body https://localhost/.well-known/mercure?topic=test
-      -
-        name: Create test database
-        if: false # Remove this line if Doctrine ORM is installed
-        run: docker compose exec -T php bin/console -e test doctrine:database:create
-      -
-        name: Run migrations
-        if: false # Remove this line if Doctrine Migrations is installed
-        run: docker compose exec -T php bin/console -e test doctrine:migrations:migrate --no-interaction
-      -
-        name: Run PHPUnit
-        if: false # Remove this line if PHPUnit is installed
-        run: docker compose exec -T php bin/phpunit
+        name: Update test database schema
+        run: docker compose exec -T php php bin/console --env=test doctrine:schema:update --force --complete
       -
         name: Doctrine Schema Validator
-        if: false # Remove this line if Doctrine ORM is installed
-        run: docker compose exec -T php bin/console -e test doctrine:schema:validate
+        run: docker compose exec -T php php bin/console --env=test doctrine:schema:validate
+      -
+        name: Run PHPUnit
+        run: docker compose exec -T php vendor/bin/phpunit
+
   lint:
     name: Docker Lint
     runs-on: ubuntu-latest
