@@ -9,8 +9,5 @@ services:
       AUTO_UPDATE_SCHEMA: "0"
 
   messenger-worker:
-    build:
-      context: .
-      target: frankenphp_prod
     environment:
       APP_SECRET: ${APP_SECRET}

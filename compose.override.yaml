@@ -20,9 +20,6 @@ services:
     tty: true
 
   messenger-worker:
-    build:
-      context: .
-      target: frankenphp_dev
     volumes:
       - ./:/app
     extra_hosts:

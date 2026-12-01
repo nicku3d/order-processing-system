@@ -1,9 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - main
+  push: ~
   pull_request: ~
   workflow_dispatch: ~
 
@@ -26,20 +24,35 @@ jobs:
           php-version: '8.3'
           extensions: pdo_sqlite, intl
       -
+        name: Validate Composer configuration
+        run: composer validate --strict
+      -
         name: Install dependencies
-        run: composer install --prefer-dist --no-progress --ignore-platform-req=ext-amqp
+        run: composer install --prefer-dist --no-progress --no-interaction --ignore-platform-req=ext-amqp
+      -
+        name: Lint PHP files
+        run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
+      -
+        name: Lint YAML config
+        run: php bin/console --env=test lint:yaml config
+      -
+        name: Lint DI container
+        run: php bin/console --env=test lint:container
+      -
+        name: Clear prod cache
+        run: php bin/console --env=prod cache:clear --no-warmup
       -
         name: Create test schema
-        run: php bin/console --env=test doctrine:schema:update --force --complete
+        run: php bin/console --env=test doctrine:schema:update --force
       -
         name: Validate Doctrine schema
         run: php bin/console --env=test doctrine:schema:validate
       -
         name: Run PHPUnit
-        run: vendor/bin/phpunit
+        run: vendor/bin/phpunit --testdox
 
   tests:
-    name: Tests
+    name: Docker & E2E Tests
     runs-on: ubuntu-latest
     steps:
       -
@@ -71,17 +84,61 @@ jobs:
         name: Check Health reachability
         run: curl -vk --fail-with-body https://localhost/health
       -
+        name: Verify API auth & E2E order processing
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          UNAUTH_CODE=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/api/orders)
+          if [ "$UNAUTH_CODE" != "401" ]; then
+            echo "Expected 401 for unauthenticated request, got $UNAUTH_CODE"
+            exit 1
+          fi
+
+          CREATE_RESP=$(mktemp)
+          CREATE_CODE=$(curl -sk -o "$CREATE_RESP" -w '%{http_code}' -X POST https://localhost/api/orders \
+            -H "Authorization: Bearer dev-user-token" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: ci-e2e-1" \
+            -d '{"customerName":"CI Test","email":"ci@example.com","address":"CI Street 1","currency":"USD","products":[{"id":1,"quantity":2,"unitPrice":500}]}')
+          if [ "$CREATE_CODE" != "201" ]; then
+            echo "Expected 201 for order creation, got $CREATE_CODE"
+            cat "$CREATE_RESP"
+            exit 1
+          fi
+
+          ORDER_ID=$(php -r '$d=json_decode(stream_get_contents(STDIN),true); if (!isset($d["id"])) exit(1); echo $d["id"];' < "$CREATE_RESP")
+          echo "Created order ID: $ORDER_ID"
+
+          STATUS=""
+          for i in $(seq 1 15); do
+            ORDER_JSON=$(curl -sk --fail-with-body -H "Authorization: Bearer dev-user-token" "https://localhost/api/orders/$ORDER_ID")
+            STATUS=$(php -r '$d=json_decode(stream_get_contents(STDIN),true); echo $d["status"] ?? "";' <<< "$ORDER_JSON")
+            echo "Attempt $i: status=$STATUS"
+            if [ "$STATUS" = "processed" ]; then
+              exit 0
+            fi
+            sleep 1
+          done
+
+          echo "Order $ORDER_ID did not reach status 'processed' within 15s (last status: '$STATUS')"
+          exit 1
+      -
         name: Update test database schema
-        run: docker compose exec -T php php bin/console --env=test doctrine:schema:update --force --complete
+        run: docker compose exec -T php php bin/console --env=test doctrine:schema:update --force
       -
         name: Doctrine Schema Validator
         run: docker compose exec -T php php bin/console --env=test doctrine:schema:validate
       -
-        name: Run PHPUnit
-        run: docker compose exec -T php vendor/bin/phpunit
+        name: Run PHPUnit in container
+        run: docker compose exec -T php vendor/bin/phpunit --testdox
+      -
+        name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs --tail=100
 
   lint:
-    name: Docker Lint
+    name: Docker & Shell Lint
     runs-on: ubuntu-latest
     steps:
       -
@@ -90,3 +147,6 @@ jobs:
       -
         name: Lint Dockerfile
         uses: hadolint/hadolint-action@v3.1.0
+      -
+        name: Lint entrypoint shell script
+        run: sh -n frankenphp/docker-entrypoint.sh
