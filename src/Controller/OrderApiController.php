@@ -7,11 +7,9 @@ namespace App\Controller;
 use App\Dto\CreateOrderRequest;
 use App\Dto\OrderResponse;
 use App\Entity\Order;
-use App\Entity\OrderItem;
 use App\Enum\OrderStatus;
-use App\Message\OrderMessage;
 use App\Repository\OrderRepository;
-use Doctrine\ORM\EntityManagerInterface;
+use App\Service\OrderService;
 use Pagerfanta\Doctrine\ORM\QueryAdapter;
 use Pagerfanta\Exception\OutOfRangeCurrentPageException;
 use Pagerfanta\Pagerfanta;
@@ -20,7 +18,6 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\MapRequestPayload;
-use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Routing\Attribute\Route;
 
 /**
@@ -32,9 +29,8 @@ final class OrderApiController extends AbstractController
     private const MAX_PAGE_LIMIT = 100;
 
     public function __construct(
-        private readonly EntityManagerInterface $entityManager,
+        private readonly OrderService $orderService,
         private readonly OrderRepository $orderRepository,
-        private readonly MessageBusInterface $bus,
     ) {
     }
 
@@ -56,38 +52,16 @@ final class OrderApiController extends AbstractController
             );
         }
 
-        if ($idempotencyKey !== null) {
-            $existing = $this->orderRepository->findOneByOwnerAndIdempotencyKey('anonymous', $idempotencyKey);
-            if ($existing !== null) {
-                return new JsonResponse(OrderResponse::fromEntity($existing), Response::HTTP_OK);
-            }
+        $result = $this->orderService->createOrder($dto, 'anonymous', $idempotencyKey);
+
+        if (!$result->created) {
+            return new JsonResponse(OrderResponse::fromEntity($result->order), Response::HTTP_OK);
         }
-
-        $order = new Order();
-        $order->setCustomerName($dto->customerName);
-        $order->setEmail($dto->email);
-        $order->setAddress($dto->address);
-        $order->setCurrency($dto->currency);
-        $order->setIdempotencyKey($idempotencyKey);
-
-        foreach ($dto->products as $product) {
-            $order->addItem(new OrderItem(
-                $order,
-                (int) $product->id,
-                (int) $product->quantity,
-                $product->unitPrice,
-            ));
-        }
-
-        $this->entityManager->persist($order);
-        $this->entityManager->flush();
-
-        $this->bus->dispatch(new OrderMessage($order->getId()));
 
         return new JsonResponse(
-            OrderResponse::fromEntity($order),
+            OrderResponse::fromEntity($result->order),
             Response::HTTP_CREATED,
-            ['Location' => $this->generateUrl('get_order', ['id' => $order->getId()])],
+            ['Location' => $this->generateUrl('get_order', ['id' => $result->order->getId()])],
         );
     }
 
@@ -159,8 +133,7 @@ final class OrderApiController extends AbstractController
             return new JsonResponse(['error' => 'Order not found'], Response::HTTP_NOT_FOUND);
         }
 
-        $order->cancel();
-        $this->entityManager->flush();
+        $order = $this->orderService->cancelOrder($order);
 
         return new JsonResponse(OrderResponse::fromEntity($order), Response::HTTP_OK);
     }
