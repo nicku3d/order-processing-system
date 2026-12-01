@@ -1,7 +1,6 @@
 framework:
     messenger:
-        # Uncomment this (and the failed transport below) to send failed messages to this transport for later handling.
-        # failure_transport: failed
+        failure_transport: failed
 
         transports:
             amqp:
@@ -10,10 +9,12 @@ framework:
                     queues:
                         orders_queue: []
                 serializer: 'messenger.transport.symfony_serializer'
-            # https://symfony.com/doc/current/messenger.html#transport-configuration
-            # async: '%env(MESSENGER_TRANSPORT_DSN)%'
-            # failed: 'doctrine://default?queue_name=failed'
-            # sync: 'sync://'
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+                    max_delay: 60000
+            failed: 'doctrine://default?queue_name=failed'
 
         routing:
             # Route your messages to the transports
@@ -24,3 +25,4 @@ when@test:
         messenger:
             transports:
                 amqp: 'in-memory://'
+                failed: 'in-memory://'
