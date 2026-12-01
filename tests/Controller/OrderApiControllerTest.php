@@ -31,7 +31,7 @@ final class OrderApiControllerTest extends WebTestCase
             '/api/orders',
             [],
             [],
-            ['CONTENT_TYPE' => 'application/json'],
+            $this->authHeaders('test-user-1-token', ['CONTENT_TYPE' => 'application/json']),
             (string) json_encode([
                 'customerName' => 'Jan Kowalski',
                 'email' => 'jan.kowalski@example.com',
@@ -116,7 +116,7 @@ final class OrderApiControllerTest extends WebTestCase
                 '/api/orders',
                 [],
                 [],
-                ['CONTENT_TYPE' => 'application/json'],
+                $this->authHeaders('test-user-1-token', ['CONTENT_TYPE' => 'application/json']),
                 (string) json_encode($payload),
             );
 
@@ -136,7 +136,7 @@ final class OrderApiControllerTest extends WebTestCase
             '/api/orders',
             [],
             [],
-            ['CONTENT_TYPE' => 'application/json'],
+            $this->authHeaders('test-user-1-token', ['CONTENT_TYPE' => 'application/json']),
             '{invalid json',
         );
 
@@ -151,7 +151,7 @@ final class OrderApiControllerTest extends WebTestCase
             '/api/orders',
             [],
             [],
-            ['CONTENT_TYPE' => 'application/json'],
+            $this->authHeaders('test-user-1-token', ['CONTENT_TYPE' => 'application/json']),
             (string) json_encode([
                 'customerName' => 123,
                 'email' => 'jan@example.com',
@@ -181,10 +181,10 @@ final class OrderApiControllerTest extends WebTestCase
             '/api/orders',
             [],
             [],
-            [
+            $this->authHeaders('test-user-1-token', [
                 'CONTENT_TYPE' => 'application/json',
                 'HTTP_IDEMPOTENCY_KEY' => 'idem-key-001',
-            ],
+            ]),
             $payload,
         );
 
@@ -196,10 +196,10 @@ final class OrderApiControllerTest extends WebTestCase
             '/api/orders',
             [],
             [],
-            [
+            $this->authHeaders('test-user-1-token', [
                 'CONTENT_TYPE' => 'application/json',
                 'HTTP_IDEMPOTENCY_KEY' => 'idem-key-001',
-            ],
+            ]),
             $payload,
         );
 
@@ -214,24 +214,9 @@ final class OrderApiControllerTest extends WebTestCase
 
     public function testGetOrderAndNotFound(): void
     {
-        $this->client->request(
-            'POST',
-            '/api/orders',
-            [],
-            [],
-            ['CONTENT_TYPE' => 'application/json'],
-            (string) json_encode([
-                'customerName' => 'Anna Nowak',
-                'email' => 'anna.nowak@example.com',
-                'address' => 'ul. Floriańska 5, Kraków',
-                'products' => [['id' => 2, 'quantity' => 3, 'unitPrice' => 400]],
-            ]),
-        );
+        $created = $this->createOrderViaApi('test-user-1-token', 'Anna Nowak', 'anna.nowak@example.com');
 
-        $this->assertResponseStatusCodeSame(201);
-        $created = json_decode((string) $this->client->getResponse()->getContent(), true);
-
-        $this->client->request('GET', '/api/orders/' . $created['id']);
+        $this->client->request('GET', '/api/orders/' . $created['id'], [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
 
         $fetched = json_decode((string) $this->client->getResponse()->getContent(), true);
@@ -240,7 +225,13 @@ final class OrderApiControllerTest extends WebTestCase
         $this->assertSame('anna.nowak@example.com', $fetched['email']);
         $this->assertSame(1200, $fetched['totalAmount']);
 
-        $this->client->request('GET', '/api/orders/00000000-0000-0000-0000-000000000000');
+        $this->client->request(
+            'GET',
+            '/api/orders/00000000-0000-0000-0000-000000000000',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
         $this->assertResponseStatusCodeSame(404);
         $notFound = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertSame('Order not found', $notFound['error']);
@@ -248,7 +239,7 @@ final class OrderApiControllerTest extends WebTestCase
 
     public function testGetOrdersEmptyDatabase(): void
     {
-        $this->client->request('GET', '/api/orders');
+        $this->client->request('GET', '/api/orders', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
         $this->assertJson((string) $this->client->getResponse()->getContent());
 
@@ -264,9 +255,9 @@ final class OrderApiControllerTest extends WebTestCase
 
     public function testGetOrders(): void
     {
-        $this->seedOrders(1);
+        $this->seedOrders(1, 'user-1');
 
-        $this->client->request('GET', '/api/orders');
+        $this->client->request('GET', '/api/orders', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
         $this->assertJson((string) $this->client->getResponse()->getContent());
 
@@ -288,9 +279,9 @@ final class OrderApiControllerTest extends WebTestCase
 
     public function testGetOrdersPaginationAndLimits(): void
     {
-        $seededIds = $this->seedOrders(15);
+        $seededIds = $this->seedOrders(15, 'user-1');
 
-        $this->client->request('GET', '/api/orders?page=1&limit=5');
+        $this->client->request('GET', '/api/orders?page=1&limit=5', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
         $page1 = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertCount(5, $page1['data']);
@@ -300,7 +291,7 @@ final class OrderApiControllerTest extends WebTestCase
         $this->assertSame(5, $page1['meta']['itemsPerPage']);
         $this->assertSame($seededIds[14], $page1['data'][0]['id']);
 
-        $this->client->request('GET', '/api/orders?page=3&limit=5');
+        $this->client->request('GET', '/api/orders?page=3&limit=5', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
         $page3 = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertCount(5, $page3['data']);
@@ -308,36 +299,42 @@ final class OrderApiControllerTest extends WebTestCase
         $this->assertSame($seededIds[0], $page3['data'][4]['id']);
 
         // Limit above 100 is clamped to 100
-        $this->client->request('GET', '/api/orders?limit=200');
+        $this->client->request('GET', '/api/orders?limit=200', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
         $clamped = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertSame(100, $clamped['meta']['itemsPerPage']);
         $this->assertCount(15, $clamped['data']);
 
         // Out of range page returns 404
-        $this->client->request('GET', '/api/orders?page=999&limit=5');
+        $this->client->request('GET', '/api/orders?page=999&limit=5', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(404);
         $outOfRange = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertSame('Page not found', $outOfRange['error']);
         $this->assertSame(3, $outOfRange['meta']['totalPages']);
 
         // Cancel one order and test ?status= filtering
-        $this->client->request('POST', '/api/orders/' . $seededIds[0] . '/cancel');
+        $this->client->request(
+            'POST',
+            '/api/orders/' . $seededIds[0] . '/cancel',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
         $this->assertResponseStatusCodeSame(200);
 
-        $this->client->request('GET', '/api/orders?status=pending&limit=100');
+        $this->client->request('GET', '/api/orders?status=pending&limit=100', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
         $pending = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertSame(14, $pending['meta']['totalItems']);
 
-        $this->client->request('GET', '/api/orders?status=cancelled');
+        $this->client->request('GET', '/api/orders?status=cancelled', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(200);
         $cancelled = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertSame(1, $cancelled['meta']['totalItems']);
         $this->assertSame($seededIds[0], $cancelled['data'][0]['id']);
 
         // Invalid status filter returns 400
-        $this->client->request('GET', '/api/orders?status=bogus');
+        $this->client->request('GET', '/api/orders?status=bogus', [], [], $this->authHeaders('test-user-1-token'));
         $this->assertResponseStatusCodeSame(400);
         $invalidStatus = json_decode((string) $this->client->getResponse()->getContent(), true);
         $this->assertSame('Invalid status filter', $invalidStatus['error']);
@@ -345,34 +342,205 @@ final class OrderApiControllerTest extends WebTestCase
 
     public function testCancelOrderAndConflict(): void
     {
+        $created = $this->createOrderViaApi('test-user-1-token', 'Piotr Zieliński', 'piotr@example.com');
+
+        $this->client->request(
+            'POST',
+            '/api/orders/' . $created['id'] . '/cancel',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
+        $this->assertResponseStatusCodeSame(200);
+        $cancelled = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame('cancelled', $cancelled['status']);
+
+        $this->client->request(
+            'POST',
+            '/api/orders/' . $created['id'] . '/cancel',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
+        $this->assertResponseStatusCodeSame(409);
+        $conflict = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertArrayHasKey('error', $conflict);
+
+        $this->client->request(
+            'POST',
+            '/api/orders/00000000-0000-0000-0000-000000000000/cancel',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token'),
+        );
+        $this->assertResponseStatusCodeSame(404);
+    }
+
+    public function testApiEndpointsRequireAuthentication(): void
+    {
+        $created = $this->createOrderViaApi('test-user-1-token', 'Auth Check', 'auth@example.com');
+        $orderId = $created['id'];
+
+        $requests = [
+            ['POST', '/api/orders', (string) json_encode([
+                'customerName' => 'No Auth',
+                'email' => 'noauth@example.com',
+                'address' => 'ul. Prosta 1',
+                'products' => [['id' => 1, 'quantity' => 1, 'unitPrice' => 100]],
+            ])],
+            ['GET', '/api/orders', null],
+            ['GET', '/api/orders/' . $orderId, null],
+            ['POST', '/api/orders/' . $orderId . '/cancel', null],
+        ];
+
+        foreach ($requests as [$method, $uri, $body]) {
+            // Missing Authorization header
+            $this->client->request($method, $uri, [], [], ['CONTENT_TYPE' => 'application/json'], $body);
+            $this->assertResponseStatusCodeSame(401, sprintf('Missing token for %s %s', $method, $uri));
+            $this->assertResponseHeaderSame('WWW-Authenticate', 'Bearer');
+
+            // Invalid Bearer token
+            $this->client->request(
+                $method,
+                $uri,
+                [],
+                [],
+                $this->authHeaders('invalid-token', ['CONTENT_TYPE' => 'application/json']),
+                $body,
+            );
+            $this->assertResponseStatusCodeSame(401, sprintf('Invalid token for %s %s', $method, $uri));
+            $this->assertResponseHeaderSame('WWW-Authenticate', 'Bearer');
+        }
+    }
+
+    public function testCrossUserIdorForbidden(): void
+    {
+        $user1Order = $this->createOrderViaApi('test-user-1-token', 'User One', 'u1@example.com');
+
+        $this->client->request(
+            'GET',
+            '/api/orders/' . $user1Order['id'],
+            [],
+            [],
+            $this->authHeaders('test-user-2-token'),
+        );
+        $this->assertResponseStatusCodeSame(403);
+
+        $this->client->request(
+            'POST',
+            '/api/orders/' . $user1Order['id'] . '/cancel',
+            [],
+            [],
+            $this->authHeaders('test-user-2-token'),
+        );
+        $this->assertResponseStatusCodeSame(403);
+    }
+
+    public function testOrderListingIsScopedToOwnerAndAdminSeesAll(): void
+    {
+        $user1Order = $this->createOrderViaApi('test-user-1-token', 'User One', 'u1@example.com');
+        $user2Order = $this->createOrderViaApi('test-user-2-token', 'User Two', 'u2@example.com');
+
+        // user-1 only sees user-1 orders
+        $this->client->request('GET', '/api/orders', [], [], $this->authHeaders('test-user-1-token'));
+        $this->assertResponseStatusCodeSame(200);
+        $u1List = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame(1, $u1List['meta']['totalItems']);
+        $this->assertSame($user1Order['id'], $u1List['data'][0]['id']);
+
+        // user-2 only sees user-2 orders
+        $this->client->request('GET', '/api/orders', [], [], $this->authHeaders('test-user-2-token'));
+        $this->assertResponseStatusCodeSame(200);
+        $u2List = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame(1, $u2List['meta']['totalItems']);
+        $this->assertSame($user2Order['id'], $u2List['data'][0]['id']);
+
+        // admin sees all orders and can view/cancel any order
+        $this->client->request('GET', '/api/orders', [], [], $this->authHeaders('test-admin-token'));
+        $this->assertResponseStatusCodeSame(200);
+        $adminList = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame(2, $adminList['meta']['totalItems']);
+
+        $this->client->request(
+            'GET',
+            '/api/orders/' . $user1Order['id'],
+            [],
+            [],
+            $this->authHeaders('test-admin-token'),
+        );
+        $this->assertResponseStatusCodeSame(200);
+
+        $this->client->request(
+            'POST',
+            '/api/orders/' . $user2Order['id'] . '/cancel',
+            [],
+            [],
+            $this->authHeaders('test-admin-token'),
+        );
+        $this->assertResponseStatusCodeSame(200);
+        $cancelled = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame('cancelled', $cancelled['status']);
+    }
+
+    public function testIdempotencyKeyIsScopedPerOwner(): void
+    {
+        $payload = (string) json_encode([
+            'customerName' => 'Shared Key Customer',
+            'email' => 'shared@example.com',
+            'address' => 'ul. Wspólna 1',
+            'products' => [['id' => 1, 'quantity' => 1, 'unitPrice' => 250]],
+        ]);
+
+        // user-1 creates order with shared key
         $this->client->request(
             'POST',
             '/api/orders',
             [],
             [],
-            ['CONTENT_TYPE' => 'application/json'],
-            (string) json_encode([
-                'customerName' => 'Piotr Zieliński',
-                'email' => 'piotr@example.com',
-                'address' => 'ul. Długa 1, Gdańsk',
-                'products' => [['id' => 5, 'quantity' => 1, 'unitPrice' => 1000]],
+            $this->authHeaders('test-user-1-token', [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_IDEMPOTENCY_KEY' => 'shared-idem-key',
             ]),
+            $payload,
         );
         $this->assertResponseStatusCodeSame(201);
-        $created = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $user1First = json_decode((string) $this->client->getResponse()->getContent(), true);
 
-        $this->client->request('POST', '/api/orders/' . $created['id'] . '/cancel');
+        // user-2 uses the same Idempotency-Key -> creates a separate order
+        $this->client->request(
+            'POST',
+            '/api/orders',
+            [],
+            [],
+            $this->authHeaders('test-user-2-token', [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_IDEMPOTENCY_KEY' => 'shared-idem-key',
+            ]),
+            $payload,
+        );
+        $this->assertResponseStatusCodeSame(201);
+        $user2First = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertNotSame($user1First['id'], $user2First['id']);
+
+        // user-1 replays the same key -> 200 with user-1's original order
+        $this->client->request(
+            'POST',
+            '/api/orders',
+            [],
+            [],
+            $this->authHeaders('test-user-1-token', [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_IDEMPOTENCY_KEY' => 'shared-idem-key',
+            ]),
+            $payload,
+        );
         $this->assertResponseStatusCodeSame(200);
-        $cancelled = json_decode((string) $this->client->getResponse()->getContent(), true);
-        $this->assertSame('cancelled', $cancelled['status']);
+        $user1Replay = json_decode((string) $this->client->getResponse()->getContent(), true);
+        $this->assertSame($user1First['id'], $user1Replay['id']);
 
-        $this->client->request('POST', '/api/orders/' . $created['id'] . '/cancel');
-        $this->assertResponseStatusCodeSame(409);
-        $conflict = json_decode((string) $this->client->getResponse()->getContent(), true);
-        $this->assertArrayHasKey('error', $conflict);
-
-        $this->client->request('POST', '/api/orders/00000000-0000-0000-0000-000000000000/cancel');
-        $this->assertResponseStatusCodeSame(404);
+        /** @var EntityManagerInterface $entityManager */
+        $entityManager = static::getContainer()->get(EntityManagerInterface::class);
+        $this->assertSame(2, $entityManager->getRepository(Order::class)->count([]));
     }
 
     public function testHealthEndpoint(): void
@@ -386,9 +554,46 @@ final class OrderApiControllerTest extends WebTestCase
     }
 
     /**
+     * @param array<string, string> $extra
+     *
+     * @return array<string, string>
+     */
+    private function authHeaders(string $token = 'test-user-1-token', array $extra = []): array
+    {
+        return array_merge(['HTTP_AUTHORIZATION' => 'Bearer ' . $token], $extra);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function createOrderViaApi(string $token, string $customerName, string $email): array
+    {
+        $this->client->request(
+            'POST',
+            '/api/orders',
+            [],
+            [],
+            $this->authHeaders($token, ['CONTENT_TYPE' => 'application/json']),
+            (string) json_encode([
+                'customerName' => $customerName,
+                'email' => $email,
+                'address' => 'ul. Floriańska 5, Kraków',
+                'products' => [['id' => 2, 'quantity' => 3, 'unitPrice' => 400]],
+            ]),
+        );
+
+        $this->assertResponseStatusCodeSame(201);
+
+        /** @var array<string, mixed> $decoded */
+        $decoded = json_decode((string) $this->client->getResponse()->getContent(), true);
+
+        return $decoded;
+    }
+
+    /**
      * @return list<string>
      */
-    private function seedOrders(int $count): array
+    private function seedOrders(int $count, string $ownerId = 'user-1'): array
     {
         /** @var EntityManagerInterface $entityManager */
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
@@ -401,6 +606,7 @@ final class OrderApiControllerTest extends WebTestCase
             $order->setCustomerName("Customer $i");
             $order->setEmail("customer$i@example.com");
             $order->setAddress("Address $i");
+            $order->setOwnerId($ownerId);
             $order->addItem(new OrderItem($order, $i, 1, 100 * $i));
             $order->setCreatedAt($baseTime->modify("+$i seconds"));
             $order->setUpdatedAt($baseTime->modify("+$i seconds"));

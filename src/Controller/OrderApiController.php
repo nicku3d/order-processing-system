@@ -9,6 +9,8 @@ use App\Dto\OrderResponse;
 use App\Entity\Order;
 use App\Enum\OrderStatus;
 use App\Repository\OrderRepository;
+use App\Security\ApiUser;
+use App\Security\OrderAuthorizationChecker;
 use App\Service\OrderService;
 use Pagerfanta\Doctrine\ORM\QueryAdapter;
 use Pagerfanta\Exception\OutOfRangeCurrentPageException;
@@ -31,6 +33,7 @@ final class OrderApiController extends AbstractController
     public function __construct(
         private readonly OrderService $orderService,
         private readonly OrderRepository $orderRepository,
+        private readonly OrderAuthorizationChecker $authorizationChecker,
     ) {
     }
 
@@ -38,6 +41,7 @@ final class OrderApiController extends AbstractController
     public function createOrder(
         #[MapRequestPayload] CreateOrderRequest $dto,
         Request $request,
+        ApiUser $user,
     ): JsonResponse {
         $rawKey = $request->headers->get('Idempotency-Key');
         $idempotencyKey = $rawKey !== null ? trim($rawKey) : null;
@@ -52,7 +56,7 @@ final class OrderApiController extends AbstractController
             );
         }
 
-        $result = $this->orderService->createOrder($dto, 'anonymous', $idempotencyKey);
+        $result = $this->orderService->createOrder($dto, $user->id, $idempotencyKey);
 
         if (!$result->created) {
             return new JsonResponse(OrderResponse::fromEntity($result->order), Response::HTTP_OK);
@@ -66,18 +70,20 @@ final class OrderApiController extends AbstractController
     }
 
     #[Route('/api/orders/{id}', name: 'get_order', methods: ['GET'])]
-    public function getOrder(string $id): JsonResponse
+    public function getOrder(string $id, ApiUser $user): JsonResponse
     {
         $order = $this->orderRepository->find($id);
         if ($order === null) {
             return new JsonResponse(['error' => 'Order not found'], Response::HTTP_NOT_FOUND);
         }
 
+        $this->authorizationChecker->assertCanView($order, $user);
+
         return new JsonResponse(OrderResponse::fromEntity($order), Response::HTTP_OK);
     }
 
     #[Route('/api/orders', name: 'get_orders', methods: ['GET'])]
-    public function getOrders(Request $request): JsonResponse
+    public function getOrders(Request $request, ApiUser $user): JsonResponse
     {
         $page = max(1, (int) $request->query->get('page', 1));
         $limit = min(self::MAX_PAGE_LIMIT, max(1, (int) $request->query->get('limit', 10)));
@@ -91,7 +97,8 @@ final class OrderApiController extends AbstractController
             }
         }
 
-        $queryBuilder = $this->orderRepository->createListQueryBuilder(null, $status);
+        $ownerId = $user->isAdmin() ? null : $user->id;
+        $queryBuilder = $this->orderRepository->createListQueryBuilder($ownerId, $status);
         $pager = new Pagerfanta(new QueryAdapter($queryBuilder));
         $pager->setMaxPerPage($limit);
 
@@ -126,12 +133,14 @@ final class OrderApiController extends AbstractController
     }
 
     #[Route('/api/orders/{id}/cancel', name: 'cancel_order', methods: ['POST'])]
-    public function cancelOrder(string $id): JsonResponse
+    public function cancelOrder(string $id, ApiUser $user): JsonResponse
     {
         $order = $this->orderRepository->find($id);
         if ($order === null) {
             return new JsonResponse(['error' => 'Order not found'], Response::HTTP_NOT_FOUND);
         }
+
+        $this->authorizationChecker->assertCanCancel($order, $user);
 
         $order = $this->orderService->cancelOrder($order);
 
