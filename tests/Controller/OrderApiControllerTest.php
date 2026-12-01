@@ -3,6 +3,7 @@
 namespace App\tests\Controller;
 
 use App\Entity\Order;
+use App\Entity\OrderItem;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 
 class OrderApiControllerTest extends WebTestCase
@@ -93,9 +94,8 @@ class OrderApiControllerTest extends WebTestCase
             $order = new Order();
             $order->setCustomerName("Customer $i");
             $order->setEmail("customer$i@example.com");
-            $order->setProducts([['id' => $i, 'quantity' => 1]]);
+            $order->addItem(new OrderItem($order, $i, 1, 100));
             $order->setAddress("Address $i");
-            $order->setStatus('pending');
             $entityManager->persist($order);
         }
         $entityManager->flush();

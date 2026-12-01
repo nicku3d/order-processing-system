@@ -3,6 +3,7 @@
 namespace App\Controller;
 
 use App\Entity\Order;
+use App\Entity\OrderItem;
 use App\Message\OrderMessage;
 use Doctrine\ORM\EntityManagerInterface;
 use Pagerfanta\Doctrine\ORM\QueryAdapter;
@@ -38,7 +39,14 @@ final class OrderApiController extends AbstractController
         $order = new Order();
         $order->setCustomerName($data['customerName']);
         $order->setEmail($data['email']);
-        $order->setProducts($data['products']);
+        foreach ($data['products'] as $p) {
+            $order->addItem(new OrderItem(
+                $order,
+                (int) $p['id'],
+                (int) $p['quantity'],
+                (int) ($p['unitPrice'] ?? 0),
+            ));
+        }
         $order->setAddress($data['address']);
 
         $errors = $validator->validate($order);
@@ -55,7 +63,7 @@ final class OrderApiController extends AbstractController
     }
 
     #[Route('/api/orders/{id}', name: 'get_order', methods: ['GET'])]
-    public function getOrder(int $id): JsonResponse
+    public function getOrder(string $id): JsonResponse
     {
         $order = $this->entityManager->getRepository(Order::class)->find($id);
 
@@ -67,9 +75,9 @@ final class OrderApiController extends AbstractController
             'id' => $order->getId(),
             'customerName' => $order->getCustomerName(),
             'email' => $order->getEmail(),
-            'products' => $order->getProducts(),
+            'products' => $this->mapOrderItems($order),
             'address' => $order->getAddress(),
-            'status' => $order->getStatus(),
+            'status' => $order->getStatus()->value,
             'createdAt' => $order->getCreatedAt()->format('Y-m-d H:i:s'),
             'updatedAt' => $order->getUpdatedAt()->format('Y-m-d H:i:s'),
         ]);
@@ -81,20 +89,20 @@ final class OrderApiController extends AbstractController
         $page = max(1, (int) $request->query->get('page', 1));
         $limit = max(1, (int) $request->query->get('limit', 10));
 
-        $queryBuilder = $this->entityManager->getRepository(Order::class)->createQueryBuilder('o');
+        $queryBuilder = $this->entityManager->getRepository(Order::class)->createListQueryBuilder();
         $adapter = new QueryAdapter($queryBuilder);
         $pager = new Pagerfanta($adapter);
         $pager->setMaxPerPage($limit);
         $pager->setCurrentPage($page);
 
-        $orders = array_map(function (Order $order) {
+        $orders = array_map(function (Order $order): array {
             return [
                 'id' => $order->getId(),
                 'customerName' => $order->getCustomerName(),
                 'email' => $order->getEmail(),
-                'products' => $order->getProducts(),
+                'products' => $this->mapOrderItems($order),
                 'address' => $order->getAddress(),
-                'status' => $order->getStatus(),
+                'status' => $order->getStatus()->value,
                 'createdAt' => $order->getCreatedAt()->format('Y-m-d H:i:s'),
             ];
         }, iterator_to_array($pager->getCurrentPageResults()));
@@ -108,6 +116,21 @@ final class OrderApiController extends AbstractController
                 'itemsPerPage' => $pager->getMaxPerPage(),
             ],
         ]);
+    }
+
+    /**
+     * @return list<array{id: int, quantity: int, unitPrice: int}>
+     */
+    private function mapOrderItems(Order $order): array
+    {
+        return array_values(array_map(
+            static fn (OrderItem $item): array => [
+                'id' => $item->getProductId(),
+                'quantity' => $item->getQuantity(),
+                'unitPrice' => $item->getUnitPrice(),
+            ],
+            $order->getItems()->toArray(),
+        ));
     }
 
 }

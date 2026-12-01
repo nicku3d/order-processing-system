@@ -26,7 +26,7 @@ final class OrderMessageHandler
             throw new \Exception('Order not found');
         }
 
-        $order->setStatus('processed');
+        $order->markAsProcessed();
         $this->entityManager->flush();
     }
 }
