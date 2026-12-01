@@ -63,8 +63,9 @@ jobs:
         uses: docker/setup-buildx-action@v3
       -
         name: Build Docker images
-        uses: docker/bake-action@v4
+        uses: docker/bake-action@v6
         with:
+          source: .
           pull: true
           load: true
           files: |
@@ -96,6 +97,7 @@ jobs:
           fi
 
           CREATE_RESP=$(mktemp)
+          trap 'rm -f "$CREATE_RESP"' EXIT
           CREATE_CODE=$(curl -sk -o "$CREATE_RESP" -w '%{http_code}' -X POST https://localhost/api/orders \
             -H "Authorization: Bearer dev-user-token" \
             -H "Content-Type: application/json" \
@@ -107,13 +109,13 @@ jobs:
             exit 1
           fi
 
-          ORDER_ID=$(php -r '$d=json_decode(stream_get_contents(STDIN),true); if (!isset($d["id"])) exit(1); echo $d["id"];' < "$CREATE_RESP")
+          ORDER_ID=$(python3 -c 'import json,sys; d=json.load(sys.stdin); assert "id" in d, d; print(d["id"])' < "$CREATE_RESP")
           echo "Created order ID: $ORDER_ID"
 
           STATUS=""
           for i in $(seq 1 15); do
             ORDER_JSON=$(curl -sk --fail-with-body -H "Authorization: Bearer dev-user-token" "https://localhost/api/orders/$ORDER_ID")
-            STATUS=$(php -r '$d=json_decode(stream_get_contents(STDIN),true); echo $d["status"] ?? "";' <<< "$ORDER_JSON")
+            STATUS=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status", ""))' <<< "$ORDER_JSON")
             echo "Attempt $i: status=$STATUS"
             if [ "$STATUS" = "processed" ]; then
               exit 0
